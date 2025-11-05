@@ -1,0 +1,158 @@
+import numpy as np
+import matplotlib.pyplot as plt
+from scipy.interpolate import interp1d
+import sympy as sp
+
+
+def natural_cubic_spline_coeffs(x, y):
+    # x, y: arrays de longitud n+1
+    n = len(x) - 1
+    h = np.diff(x)
+
+    if np.any(h <= 0):
+        raise ValueError('x debe ser estrictamente creciente')
+
+    # Construir el sistema tridiagonal A M = r para M_1..M_{n-1}
+    a = h[:-1].copy()  # h_0 .. h_{n-2}
+    b = 2 * (h[:-1] + h[1:])  # 2(h_{i-1} + h_i) para i=1..n-1
+    c = h[1:].copy()  # h_1 .. h_{n-1}
+
+    # RHS
+    r = 6 * ((y[2:] - y[1:-1]) / h[1:] - (y[1:-1] - y[:-2]) / h[:-1])
+
+    # Resolver tridiagonal con Thomas
+    n_sys = n - 1
+    cp = np.zeros(n_sys - 1)
+    dp = np.zeros(n_sys)
+
+    cp[0] = c[0] / b[0]
+    dp[0] = r[0] / b[0]
+    for i in range(1, n_sys - 1):
+        denom = b[i] - a[i - 1] * cp[i - 1]
+        cp[i] = c[i] / denom
+        dp[i] = (r[i] - a[i - 1] * dp[i - 1]) / denom
+
+    denom = b[-1] - a[-1] * cp[-1]
+    dp[-1] = (r[-1] - a[-1] * dp[-2]) / denom
+
+    # Back substitution
+    M = np.zeros(n + 1)
+    M_inner = np.zeros(n - 1)
+    M_inner[-1] = dp[-1]
+    for i in range(n_sys - 2, -1, -1):
+        M_inner[i] = dp[i] - cp[i] * M_inner[i + 1]
+
+    M[1:n] = M_inner
+    M[0] = 0.0
+    M[n] = 0.0
+
+    # Calcular coeficientes a,b,c,d para cada tramo (forma centrada en x_i: a + b*(x-xi) + c*(x-xi)^2 + d*(x-xi)^3)
+    a_coef = y[:-1].astype(float)
+    c_coef = M[:-1] / 2.0
+    d_coef = (M[1:] - M[:-1]) / (6.0 * h)
+    b_coef = (y[1:] - y[:-1]) / h - h * (2 * M[:-1] + M[1:]) / 6.0
+
+    coeffs = np.vstack([a_coef, b_coef, c_coef, d_coef]).T
+    return coeffs, M
+
+
+def evaluate_spline(x, coeffs, x_eval):
+    """
+    Evalúa el spline en los puntos x_eval
+    """
+    y_eval = np.zeros_like(x_eval)
+
+    for i in range(len(x) - 1):
+        # Encontrar los puntos x_eval que están en el intervalo [x[i], x[i+1]]
+        mask = (x_eval >= x[i]) & (x_eval <= x[i + 1])
+        x_interval = x_eval[mask]
+
+        if len(x_interval) > 0:
+            # Obtener coeficientes para este tramo
+            a, b, c, d = coeffs[i]
+
+            # Evaluar el spline en este tramo: S(x) = a + b*(x-x_i) + c*(x-x_i)^2 + d*(x-x_i)^3
+            dx = x_interval - x[i]
+            y_interval = a + b * dx + c * dx ** 2 + d * dx ** 3
+            y_eval[mask] = y_interval
+
+    return y_eval
+
+
+# Datos del ejemplo
+x = np.array([3.0, 4.0, 7.0, 9.0])
+y = np.array([2.0, 1.0, 3.0, 1.0])
+
+# Calcular coeficientes del spline cúbico natural
+coeffs, M = natural_cubic_spline_coeffs(x, y)
+
+# Mostrar resultados numéricos
+print("Segundas derivadas en nodos (M):")
+for i, val in enumerate(M):
+    print(f"M[{i}] = {val:.6f}")
+
+print("\nCoeficientes por tramo (a, b, c, d) centrados en (x - x_i):")
+for i, (a, b, c, d) in enumerate(coeffs):
+    print(f"Tramo {i} en [{x[i]}, {x[i + 1]}]:")
+    print(f"  a = {a:.6f}")
+    print(f"  b = {b:.6f}")
+    print(f"  c = {c:.6f}")
+    print(f"  d = {d:.6f}")
+
+# Crear puntos para evaluación suave
+x_dense = np.linspace(np.min(x), np.max(x), 300)
+y_cubic = evaluate_spline(x, coeffs, x_dense)
+
+# Interpolación lineal para comparación
+linear_interp = interp1d(x, y, kind='linear')
+y_linear = linear_interp(x_dense)
+
+# Graficar
+plt.figure(figsize=(12, 8))
+
+# Puntos originales
+plt.plot(x, y, 'ko', markersize=8, label='Puntos de datos', zorder=5)
+
+# Spline cúbico
+plt.plot(x_dense, y_cubic, 'b-', linewidth=2, label='Spline cúbico natural')
+
+# Spline lineal
+plt.plot(x_dense, y_linear, 'r--', linewidth=2, label='Spline lineal')
+
+# Marcar los tramos del spline cúbico
+for i in range(len(x) - 1):
+    x_tramo = np.linspace(x[i], x[i + 1], 50)
+    y_tramo = evaluate_spline(x, coeffs, x_tramo)
+    plt.plot(x_tramo, y_tramo, linewidth=3, alpha=0.7)
+
+# Líneas verticales en los nodos
+for xi in x:
+    plt.axvline(x=xi, color='gray', linestyle=':', alpha=0.5)
+
+plt.xlabel('x')
+plt.ylabel('y')
+plt.title('Comparación: Spline Cúbico Natural vs Spline Lineal')
+plt.legend()
+plt.grid(True, alpha=0.3)
+plt.show()
+
+# Mostrar polinomios expandidos (opcional)
+print("\n" + "=" * 50)
+print("POLINOMIOS EXPANDIDOS POR TRAMO:")
+print("=" * 50)
+
+xx = sp.Symbol('x')
+for i, (a, b, c, d) in enumerate(coeffs):
+    xi = x[i]
+    S = a + b * (xx - xi) + c * (xx - xi) ** 2 + d * (xx - xi) ** 3
+    S_expanded = sp.expand(S)
+
+    print(f"\nTramo {i} en [{x[i]}, {x[i + 1]}]:")
+    print("Forma estándar:")
+    sp.pretty_print(S_expanded, use_unicode=True)
+
+    # Coeficientes numéricos
+    coeffs_poly = [float(sp.N(sp.Poly(S_expanded, xx).coeff_monomial(xx ** k)))
+                   for k in range(3, -1, -1)]
+    print(f"Coeficientes [x³, x², x¹, x⁰] = {coeffs_poly}")
+    print(f"Expresión LaTeX: ${sp.latex(S_expanded)}$")
